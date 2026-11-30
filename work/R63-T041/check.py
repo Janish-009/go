@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification runner for R63-T041 (exercises/practice/perfect-numbers)."""
+"""Automated verification for R63-T041 (perfect-numbers canonical case decisions)."""
 
 from __future__ import annotations
 
@@ -12,133 +12,218 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+EXERCISE_REL = Path("exercises/practice/perfect-numbers")
+EXERCISE_DIR = ROOT / EXERCISE_REL
+EVIDENCE_DIR = ROOT / "work/R63-T041"
+
+TARGET_UUIDS = {
+    "163e8e86-7bfd-4ee2-bd68-d083dc3381a3": "Smallest_perfect_number_is_classified_correctly",
+    "169a7854-0431-4ae0-9815-c3b6d967436d": "Medium_perfect_number_is_classified_correctly",
+    "ee3627c4-7b36-4245-ba7c-8727d585f402": "Large_perfect_number_is_classified_correctly",
+}
+
 
 def run_cmd(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
+
+
+def parse_go_test_json(stdout: str) -> tuple[list[str], list[str], list[str]]:
+    passed: list[str] = []
+    failed: list[str] = []
+    subtests_run: list[str] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        test_name = event.get("Test")
+        action = event.get("Action")
+        if not test_name:
+            continue
+        if action == "run" and "/" in test_name:
+            subtests_run.append(test_name)
+        elif action == "pass" and "/" in test_name:
+            passed.append(test_name)
+        elif action == "fail" and "/" in test_name:
+            failed.append(test_name)
+    return subtests_run, passed, failed
 
 
 def main() -> int:
-    repo_root = Path(__file__).resolve().parents[2]
-    exercise_dir = repo_root / "exercises" / "practice" / "perfect-numbers"
-    work_dir = repo_root / "work" / "R63-T041"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+    inputs_dir = EVIDENCE_DIR / "inputs"
+    inputs_dir.mkdir(parents=True, exist_ok=True)
 
-    config_path = exercise_dir / ".meta" / "config.json"
-    tests_toml_path = exercise_dir / ".meta" / "tests.toml"
+    config_path = EXERCISE_DIR / ".meta/config.json"
+    tests_toml_path = EXERCISE_DIR / ".meta/tests.toml"
+    cases_test_path = EXERCISE_DIR / "cases_test.go"
+
+    if not config_path.exists():
+        print(f"Missing config.json at {config_path}", file=sys.stderr)
+        return 1
+    if not tests_toml_path.exists():
+        print(f"Missing tests.toml at {tests_toml_path}", file=sys.stderr)
+        return 1
+
+    shutil.copy2(config_path, inputs_dir / "config.json")
+    shutil.copy2(tests_toml_path, inputs_dir / "tests.toml")
 
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    toml_raw = tests_toml_path.read_text(encoding="utf-8")
-    toml_data = tomllib.loads(toml_raw)
+    solution_files = config.get("files", {}).get("solution", [])
+    test_files = config.get("files", {}).get("test", [])
+    example_files = config.get("files", {}).get("example", [])
 
-    files_cfg = config.get("files", {})
-    solution_files = files_cfg.get("solution", [])
-    example_files = files_cfg.get("example", [])
-    test_files = files_cfg.get("test", [])
+    assert solution_files, "No solution files configured in .meta/config.json"
+    assert test_files, "No test files configured in .meta/config.json"
+    assert example_files, "No example files configured in .meta/config.json"
 
-    if not solution_files or not example_files or not test_files:
-        print("Missing solution/example/test entries in .meta/config.json", file=sys.stderr)
-        return 1
+    solution_rel = solution_files[0]
+    example_rel = example_files[0]
 
-    target_uuids = [
-        "163e8e86-7bfd-4ee2-bd68-d083dc3381a3",
-        "169a7854-0431-4ae0-9815-c3b6d967436d",
-        "ee3627c4-7b36-4245-ba7c-8727d585f402",
-    ]
+    # 1. Parse and validate tests.toml
+    toml_text = tests_toml_path.read_text(encoding="utf-8")
+    toml_data = tomllib.loads(toml_text)
 
-    go_ver = run_cmd(["go", "version"], repo_root)
-    py_ver_str = sys.version.replace("\n", " ")
+    entries = [(k, v) for k, v in toml_data.items() if isinstance(v, dict) and "description" in v]
+    total_entries = len(entries)
+    included = [(k, v) for k, v in entries if v.get("include", True) is not False]
+    excluded = [(k, v) for k, v in entries if v.get("include", True) is False]
 
-    cases_list = []
-    if isinstance(toml_data, dict):
-        for k, v in toml_data.items():
-            if isinstance(v, dict) and "description" in v:
-                cases_list.append((k, v))
-            elif isinstance(v, list):
-                for item in v:
-                    if isinstance(item, dict):
-                        cases_list.append((k, item))
+    assert total_entries == 14, f"Expected 14 canonical entries, found {total_entries}"
+    assert len(included) == 14, f"Expected 14 included entries, found {len(included)}"
+    assert len(excluded) == 0, f"Expected 0 excluded entries, found {len(excluded)}"
 
-    included_count = sum(1 for _, c in cases_list if c.get("include", True) is not False)
-    excluded_count = sum(1 for _, c in cases_list if c.get("include", True) is False)
+    cases_text = cases_test_path.read_text(encoding="utf-8")
+    case_descriptions = set(re.findall(r'description:\s*"([^"]+)"', cases_text))
 
+    for uuid, expected_subtest in TARGET_UUIDS.items():
+        assert uuid in toml_data, f"Missing target UUID {uuid}"
+        entry = toml_data[uuid]
+        comment = entry.get("comment", "").strip()
+        assert comment, f"UUID {uuid} must have a non-empty 'comment' rationale"
+        assert any(
+            op in comment for op in ("Classify", "int64", "ClassificationPerfect", "sum")
+        ), f"UUID {uuid} comment must cite the relevant Go operation or behavior"
+        desc = entry["description"]
+        leaf_desc = desc.split(" -> ")[-1]
+        assert leaf_desc in case_descriptions, f"Leaf description {leaf_desc!r} missing from cases_test.go"
+
+    for uuid, entry in included:
+        desc = entry["description"]
+        leaf_desc = desc.split(" -> ")[-1]
+        assert leaf_desc in case_descriptions, f"Included case {uuid} ({leaf_desc!r}) missing from cases_test.go"
+
+    # 2. Verify learner stub fails & reference passes in isolated temporary copies
     with tempfile.TemporaryDirectory(prefix="r63_t041_") as tmp:
         tmp_path = Path(tmp)
-        scratch_dir = tmp_path / "perfect-numbers"
-        shutil.copytree(exercise_dir, scratch_dir, symlinks=True)
 
-        if not (scratch_dir / "go.mod").exists():
-            root_gomod = repo_root / "go.mod"
-            if root_gomod.exists():
-                shutil.copy2(root_gomod, scratch_dir / "go.mod")
-            else:
-                init_res = run_cmd(["go", "mod", "init", "perfectnumbers"], scratch_dir)
-                if init_res.returncode != 0:
-                    print(init_res.stderr, file=sys.stderr)
-                    return init_res.returncode
+        # Learner stub test
+        stub_dir = tmp_path / "stub_copy"
+        shutil.copytree(EXERCISE_DIR, stub_dir, symlinks=True)
+        stub_res = run_cmd(["go", "test", "-count=1", "-json", "./..."], cwd=stub_dir)
+        assert stub_res.returncode != 0, "Learner stub unexpectedly passed tests; it must remain unsolved!"
 
-        for idx, sol_rel in enumerate(solution_files):
-            ex_rel = example_files[min(idx, len(example_files) - 1)]
-            src_example = scratch_dir / ex_rel
-            dst_solution = scratch_dir / sol_rel
-            dst_solution.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_example, dst_solution)
+        # Reference solution test
+        ref_dir = tmp_path / "ref_copy"
+        shutil.copytree(EXERCISE_DIR, ref_dir, symlinks=True)
+        for tf in test_files:
+            assert (ref_dir / tf).exists(), f"Missing test file {tf} in scratch copy"
+        shutil.copy2(ref_dir / example_rel, ref_dir / solution_rel)
 
-        test_proc = run_cmd(["go", "test", "-v", "-count=1", "./..."], scratch_dir)
+        gofmt_res = run_cmd(["gofmt", "-l", solution_rel, *test_files], cwd=ref_dir)
+        assert gofmt_res.returncode == 0, f"gofmt failed: {gofmt_res.stderr}"
+        assert not gofmt_res.stdout.strip(), f"Unformatted Go files: {gofmt_res.stdout}"
 
-    combined_output = (test_proc.stdout or "") + "\n" + (test_proc.stderr or "")
-    passed_tests = re.findall(r"^--- PASS:\s+(\S+)", combined_output, flags=re.MULTILINE)
-    executed_count = len(passed_tests)
+        ref_res = run_cmd(["go", "test", "-count=1", "-json", "./..."], cwd=ref_dir)
+        if ref_res.returncode != 0:
+            raise AssertionError(
+                f"go test failed with rc={ref_res.returncode}\nSTDOUT:\n{ref_res.stdout}\nSTDERR:\n{ref_res.stderr}"
+            )
 
-    assertions = {
-        "toml_valid": True,
-        "target_uuids_present_in_toml": all(u in toml_raw for u in target_uuids),
-        "go_test_exit_zero": test_proc.returncode == 0,
-        "non_zero_tests_executed": executed_count > 0,
+        subtests_run, passed, failed = parse_go_test_json(ref_res.stdout)
+        assert len(subtests_run) == 14, f"Expected 14 executed canonical cases, got {len(subtests_run)}: {subtests_run}"
+        assert not failed, f"Failed test cases: {failed}"
+        assert len(passed) == 14, f"Expected 14 passing canonical cases, got {len(passed)}"
+
+        for uuid, suffix in TARGET_UUIDS.items():
+            full_name = f"TestClassifiesCorrectly/{suffix}"
+            assert full_name in passed, f"Target case {full_name} ({uuid}) did not pass"
+
+    # 3. Tool versions and results
+    go_ver = run_cmd(["go", "version"], cwd=ROOT).stdout.strip()
+    py_ver = run_cmd([sys.executable, "--version"], cwd=ROOT).stdout.strip()
+    git_ver = run_cmd(["git", "--version"], cwd=ROOT).stdout.strip()
+
+    tool_versions_content = f"{go_ver}\n{py_ver}\n{git_ver}\n"
+    (EVIDENCE_DIR / "tool-versions.txt").write_text(tool_versions_content, encoding="utf-8")
+    (EVIDENCE_DIR / "tool_versions.txt").write_text(tool_versions_content, encoding="utf-8")
+
+    expected_results = {
+        "task": "R63-T041",
+        "exercise": str(EXERCISE_REL),
+        "counts_before": {"total": 14, "included": 14, "excluded": 0},
+        "counts_after": {"total": 14, "included": 14, "excluded": 0},
+        "target_uuids": {
+            uuid: f"TestClassifiesCorrectly/{suffix}" for uuid, suffix in TARGET_UUIDS.items()
+        },
+        "expected_stub_exit_nonzero": True,
+        "expected_reference_exit_code": 0,
+        "expected_executed_cases": 14,
     }
 
-    report = {
+    actual_results = {
         "task": "R63-T041",
-        "exercise": "exercises/practice/perfect-numbers",
+        "counts_after": {
+            "total": total_entries,
+            "included": len(included),
+            "excluded": len(excluded),
+        },
+        "stub_exit_code": stub_res.returncode,
+        "reference_exit_code": ref_res.returncode,
+        "executed_cases_count": len(subtests_run),
+        "passed_cases": passed,
+        "failed_cases": failed,
+        "target_uuid_rationales": {
+            uuid: toml_data[uuid]["comment"] for uuid in TARGET_UUIDS
+        },
+        "gofmt_clean": True,
+    }
+
+    results_report = {
+        "task": "R63-T041",
+        "exercise": str(EXERCISE_REL),
         "tool_versions": {
-            "python": py_ver_str,
-            "go": go_ver.stdout.strip(),
+            "python": py_ver,
+            "go": go_ver,
+            "git": git_ver,
         },
         "inputs": {
-            "config_path": str(config_path.relative_to(repo_root)),
-            "tests_toml_path": str(tests_toml_path.relative_to(repo_root)),
-            "target_uuids": target_uuids,
+            "config_path": str(config_path.relative_to(ROOT)),
+            "tests_toml_path": str(tests_toml_path.relative_to(ROOT)),
+            "target_uuids": list(TARGET_UUIDS.keys()),
         },
-        "expected": {
-            "go_test_returncode": 0,
-            "min_passed_tests": 1,
-            "all_target_uuids_documented": True,
-        },
-        "actual": {
-            "go_test_returncode": test_proc.returncode,
-            "passed_test_count": executed_count,
-            "passed_tests": passed_tests,
-            "included_cases_in_toml": included_count,
-            "excluded_cases_in_toml": excluded_count,
-            "assertions": assertions,
-        },
-        "go_test_output": combined_output,
+        "expected": expected_results,
+        "actual": actual_results,
     }
 
-    (work_dir / "results.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    (work_dir / "tool_versions.txt").write_text(
-        f"Python: {py_ver_str}\nGo: {go_ver.stdout.strip()}\n", encoding="utf-8"
+    (EVIDENCE_DIR / "expected-results.json").write_text(
+        json.dumps(expected_results, indent=2) + "\n", encoding="utf-8"
+    )
+    (EVIDENCE_DIR / "actual-results.json").write_text(
+        json.dumps(actual_results, indent=2) + "\n", encoding="utf-8"
+    )
+    (EVIDENCE_DIR / "results.json").write_text(
+        json.dumps(results_report, indent=2) + "\n", encoding="utf-8"
     )
 
-    print(f"Executed/passed test entries: {executed_count} (included={included_count}, excluded={excluded_count})")
-    if not all(assertions.values()):
-        print(f"Assertion failed: {assertions}", file=sys.stderr)
-        return 1
+    print(
+        f"R63-T041 PASS: {len(passed)}/{len(subtests_run)} canonical cases passed against reference; "
+        f"stub rc={stub_res.returncode}; counts=({len(included)} included, {len(excluded)} excluded)."
+    )
     return 0
 
 
