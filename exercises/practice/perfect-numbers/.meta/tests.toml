@@ -11,12 +11,15 @@
 
 [163e8e86-7bfd-4ee2-bd68-d083dc3381a3]
 description = "Perfect numbers -> Smallest perfect number is classified correctly"
+comment = "Included case tested against Classify(n int64) in .meta/example.go: proper divisors of 6 sum to 6 in int64 and return ClassificationPerfect."
 
 [169a7854-0431-4ae0-9815-c3b6d967436d]
 description = "Perfect numbers -> Medium perfect number is classified correctly"
+comment = "Included case tested against Classify(n int64) in .meta/example.go: proper divisors of 28 sum to 28 in int64 and return ClassificationPerfect."
 
 [ee3627c4-7b36-4245-ba7c-8727d585f402]
 description = "Perfect numbers -> Large perfect number is classified correctly"
+comment = "Included case tested against Classify(n int64) in .meta/example.go: loop over i from 1 to n-1 accumulates proper divisors in int64 within standard signed 64-bit bounds and returns ClassificationPerfect."
 
 [80ef7cf8-9ea8-49b9-8b2d-d9cb3db3ed7e]
 description = "Abundant numbers -> Smallest abundant number is classified correctly"
